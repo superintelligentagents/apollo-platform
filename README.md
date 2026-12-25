@@ -28,6 +28,7 @@ Both applications expose separate **Review** and **Grade** workspaces. Review is
 - `QUALITY_CONTROL.md` — ownership and invariants for all QC stages.
 - `docs/APOLLO_FLOW.md` — end-to-end collection and review flow.
 - `docs/TURING_HANDOFF.md` — access, setup, deployment, and security checklist.
+- `backend/REPORTING_API.md` — read-only data API (summary under "Reading the collected data" below).
 
 ## Local setup
 
@@ -61,6 +62,47 @@ Run either web client locally:
 npm run dev:web --prefix apollo-v2
 npm run dev:web --prefix apollo-pc
 ```
+
+## Reading the collected data
+
+The backend has a read-only reporting API. Ask an Apollo admin for a reporting token. Tokens are issued per person and per app, can be revoked individually, and are shared through a secret manager. Each app has its own deployment, and a token works only on the app it was issued for.
+
+| App | Tasks | Trajectories |
+|---|---|---|
+| Apollo V2 | `https://2fb2wkpayf.execute-api.us-east-1.amazonaws.com/reporting/tasks` | `https://2fb2wkpayf.execute-api.us-east-1.amazonaws.com/reporting/trajectories` |
+| Apollo PC | `https://t1ynh195m1.execute-api.us-east-1.amazonaws.com/reporting/tasks` | `https://t1ynh195m1.execute-api.us-east-1.amazonaws.com/reporting/trajectories` |
+
+Send the token as a bearer header, never in the URL:
+
+```bash
+export APOLLO_REPORTING_TOKEN='<your token>'
+export APOLLO_REPORTING_URL='https://2fb2wkpayf.execute-api.us-east-1.amazonaws.com/reporting/tasks'
+curl -sS -H "Authorization: Bearer $APOLLO_REPORTING_TOKEN" "$APOLLO_REPORTING_URL"
+```
+
+With no parameters, `/reporting/tasks` returns counts and per-task metadata: status, author, reviewer, timings, and how much QC changed. It does not return task text. Optional parameters:
+
+- `include=content` adds the full request and rubrics, both as submitted and after human QC.
+- `include=llm_flags` adds a summary of the automated feasibility check; `include=full` adds content plus the full feasibility reviews.
+- `status=pending|in_review|approved|rejected` filters by state, and `task_id=<id>` fetches one task.
+
+Responses are paged. Repeat the request with `offset` set to `page.next_offset` until it is `null`. The largest page is 5,000 rows for the default view, 150 with `content`, 200 with `llm_flags` and 25 with `full`. To pull every approved task with its content:
+
+```bash
+offset=0
+while :; do
+  page="$(curl -sS --get -H "Authorization: Bearer $APOLLO_REPORTING_TOKEN" \
+    --data-urlencode "status=approved" --data-urlencode "include=content" \
+    --data-urlencode "limit=150" --data-urlencode "offset=$offset" "$APOLLO_REPORTING_URL")"
+  printf '%s\n' "$page" > "tasks-$offset.json"
+  offset="$(printf '%s' "$page" | python3 -c 'import json,sys; print(json.load(sys.stdin)["page"]["next_offset"] or "")')"
+  [ -n "$offset" ] || break
+done
+```
+
+`/reporting/trajectories` uses the same token. It returns model runs with the human grade, filtered by `status=pending|in_review|reviewed` or `task_id`. Add `include=full` for the full run package (10 per page). `format=osworld` exports approved tasks as OSWorld tasks, and `grade=any` includes every queued task. Each rubric carries an advisory LLM verdict (`SUCCESS`, `FAILURE` or `ERROR`) next to the human grade. `ERROR` means the model call failed, not the run.
+
+Data is rebuilt every 5 minutes; `snapshot_built_at` shows when. Rows include participant names and emails, so keep downloads on your own machine. Raw browsing history is not served by this API. The full contract is in [`backend/REPORTING_API.md`](backend/REPORTING_API.md).
 
 ## Use the Codex skill
 
